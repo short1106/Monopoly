@@ -114,7 +114,9 @@ public final class Updater {
     public static File download(Context ctx, Info info) throws IOException {
         File out = new File(ctx.getCacheDir(), "update-" + info.versionCode + ".apk");
         if (out.exists() && info.sha256.equals(sha256(out))) return out;
-        byte[] data = get(info.apkUrl, MAX_APK_BYTES);
+        // Versionsnummer anhängen, damit kein zwischengespeicherter alter Stand vom CDN kommt.
+        String url = info.apkUrl + (info.apkUrl.contains("?") ? "&" : "?") + "v=" + info.versionCode;
+        byte[] data = get(url, MAX_APK_BYTES);
         try (OutputStream os = new FileOutputStream(out)) {
             os.write(data);
         }
