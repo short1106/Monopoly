@@ -15,7 +15,7 @@ import java.util.Map;
 /** Lokale Datenbank: Fächer, Klausuren, Themen und Aprils Planeinträge. */
 public final class Data extends SQLiteOpenHelper {
 
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     private static Data instance;
 
     public static synchronized Data get(Context ctx) {
@@ -43,13 +43,26 @@ public final class Data extends SQLiteOpenHelper {
                 + " name TEXT NOT NULL, weak INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL)");
         db.execSQL("CREATE TABLE plan_items (id INTEGER PRIMARY KEY, item_key TEXT NOT NULL UNIQUE, exam_id INTEGER NOT NULL,"
                 + " item_date TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0,"
-                + " skipped INTEGER NOT NULL DEFAULT 0, event_id INTEGER)");
+                + " skipped INTEGER NOT NULL DEFAULT 0, event_id INTEGER, slot INTEGER NOT NULL DEFAULT 0,"
+                + " units INTEGER NOT NULL DEFAULT 1)");
         db.execSQL("CREATE INDEX idx_plan_date ON plan_items(item_date)");
+        createAttendance(db);
+    }
+
+    private static void createAttendance(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS attendance (meeting_date TEXT PRIMARY KEY, status TEXT NOT NULL,"
+                + " checked_at INTEGER NOT NULL)");
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // Noch keine Migrationen.
+        if (oldVersion < 2) {
+            // Version 1 plante auf alle Wochentage. Die alten Einträge haben andere Schlüssel
+            // und werden beim nächsten Abgleich samt Kalendertermin entfernt.
+            db.execSQL("ALTER TABLE plan_items ADD COLUMN slot INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE plan_items ADD COLUMN units INTEGER NOT NULL DEFAULT 1");
+            createAttendance(db);
+        }
     }
 
     // ------------------------------------------------------------------ Fächer
@@ -223,9 +236,11 @@ public final class Data extends SQLiteOpenHelper {
         public final boolean done;
         public final boolean skipped;
         public final Long eventId;
+        public final int slot;
+        public final int units;
 
         PlanRow(long id, String key, long examId, LocalDate date, String kind, String title,
-                boolean done, boolean skipped, Long eventId) {
+                boolean done, boolean skipped, Long eventId, int slot, int units) {
             this.id = id;
             this.key = key;
             this.examId = examId;
@@ -235,15 +250,17 @@ public final class Data extends SQLiteOpenHelper {
             this.done = done;
             this.skipped = skipped;
             this.eventId = eventId;
+            this.slot = slot;
+            this.units = units;
         }
     }
 
     private static PlanRow planRow(Cursor c) {
         return new PlanRow(c.getLong(0), c.getString(1), c.getLong(2), LocalDate.parse(c.getString(3)), c.getString(4),
-                c.getString(5), c.getInt(6) == 1, c.getInt(7) == 1, c.isNull(8) ? null : c.getLong(8));
+                c.getString(5), c.getInt(6) == 1, c.getInt(7) == 1, c.isNull(8) ? null : c.getLong(8), c.getInt(9), c.getInt(10));
     }
 
-    private static final String PLAN_COLS = "id, item_key, exam_id, item_date, kind, title, done, skipped, event_id";
+    private static final String PLAN_COLS = "id, item_key, exam_id, item_date, kind, title, done, skipped, event_id, slot, units";
 
     public List<PlanRow> planFrom(LocalDate from) {
         List<PlanRow> out = new ArrayList<>();
@@ -273,6 +290,8 @@ public final class Data extends SQLiteOpenHelper {
         v.put("item_date", it.date.toString());
         v.put("kind", it.kind);
         v.put("title", it.title);
+        v.put("slot", it.slot);
+        v.put("units", it.units);
         if (eventId != null) v.put("event_id", eventId);
         return getWritableDatabase().insertOrThrow("plan_items", null, v);
     }
@@ -323,5 +342,33 @@ public final class Data extends SQLiteOpenHelper {
             while (c.moveToNext()) out.add(c.getLong(0));
         }
         return out;
+    }
+
+    // -------------------------------------------------------------- Anwesenheit
+
+    /** "on_time" oder "late", null wenn an dem Tag nicht eingecheckt. */
+    public String attendance(LocalDate day) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT status FROM attendance WHERE meeting_date = ?",
+                new String[]{day.toString()})) {
+            return c.moveToFirst() ? c.getString(0) : null;
+        }
+    }
+
+    public Map<LocalDate, String> attendanceBetween(LocalDate from, LocalDate to) {
+        Map<LocalDate, String> out = new java.util.HashMap<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT meeting_date, status FROM attendance WHERE meeting_date BETWEEN ? AND ?",
+                new String[]{from.toString(), to.toString()})) {
+            while (c.moveToNext()) out.put(LocalDate.parse(c.getString(0)), c.getString(1));
+        }
+        return out;
+    }
+
+    public void checkIn(LocalDate day, String status) {
+        ContentValues v = new ContentValues();
+        v.put("meeting_date", day.toString());
+        v.put("status", status);
+        v.put("checked_at", System.currentTimeMillis());
+        getWritableDatabase().insertWithOnConflict("attendance", null, v, SQLiteDatabase.CONFLICT_IGNORE);
     }
 }

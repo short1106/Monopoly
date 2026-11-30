@@ -344,6 +344,16 @@ public final class CalendarSync {
     private static void syncPlan(ContentResolver cr, Data db, Prefs prefs, long cal, Planner.Result plan,
                                  LocalDate today, Report r) {
         Map<String, Data.PlanRow> existing = new HashMap<>();
+        Set<String> doneKeys = new HashSet<>();
+        if (prefs.forceRebuild()) {
+            // Treffzeit geändert: alle zukünftigen Blöcke mit neuer Uhrzeit neu schreiben, Haken bleiben.
+            for (Data.PlanRow p : db.planFrom(today)) {
+                if (p.done) doneKeys.add(p.key);
+                if (p.eventId != null) deleteEvent(cr, p.eventId);
+                db.deletePlan(p.id);
+            }
+            prefs.setForceRebuild(false);
+        }
         for (Data.PlanRow p : db.planFrom(today)) existing.put(p.key, p);
 
         // 1. Änderungen aus dem Kalender lesen: abgehakt oder gelöscht
@@ -369,12 +379,15 @@ public final class CalendarSync {
             wanted.add(it.key());
             Data.PlanRow row = existing.get(it.key());
             if (row == null) {
-                long ev = insertAllDay(cr, cal, planTitle(prefs, it.title, false), it.date);
-                db.insertPlan(it, ev);
+                boolean done = doneKeys.contains(it.key());
+                long ev = insertBlock(cr, prefs, cal, planTitle(prefs, it.title, done), it.date, it.slot, it.units);
+                long id = db.insertPlan(it, ev);
+                if (done) db.setPlanDone(id, true);
                 r.created++;
             } else if (!row.skipped) {
                 if (row.eventId == null) {
-                    db.setPlanEvent(row.id, insertAllDay(cr, cal, planTitle(prefs, row.title, row.done), row.date));
+                    db.setPlanEvent(row.id, insertBlock(cr, prefs, cal, planTitle(prefs, row.title, row.done),
+                            row.date, row.slot, row.units));
                     r.created++;
                 } else {
                     setEventTitle(cr, row.eventId, planTitle(prefs, row.title, row.done));
@@ -452,6 +465,27 @@ public final class CalendarSync {
         v.put(Events.ALL_DAY, 1);
         v.put(Events.EVENT_TIMEZONE, "UTC");
         return v;
+    }
+
+    /** Planblock als Uhrzeit-Termin innerhalb des Treffens (erste oder zweite Hälfte). */
+    private static long insertBlock(ContentResolver cr, Prefs prefs, long cal, String title, LocalDate date,
+                                    int slot, int units) {
+        ZoneId zone = ZoneId.systemDefault();
+        int half = prefs.meetingDurationMin() / Planner.UNITS_PER_MEETING;
+        LocalDateTime start = LocalDateTime.of(date, LocalTime.of(prefs.meetingHour(), prefs.meetingMinute()))
+                .plusMinutes((long) half * slot);
+        LocalDateTime end = start.plusMinutes((long) half * units);
+        ContentValues v = new ContentValues();
+        v.put(Events.CALENDAR_ID, cal);
+        v.put(Events.TITLE, title);
+        v.put(Events.DESCRIPTION, DESCRIPTION);
+        v.put(Events.DTSTART, start.atZone(zone).toInstant().toEpochMilli());
+        v.put(Events.DTEND, end.atZone(zone).toInstant().toEpochMilli());
+        v.put(Events.EVENT_TIMEZONE, zone.getId());
+        v.put(Events.HAS_ALARM, 0);
+        Uri uri = cr.insert(Events.CONTENT_URI, v);
+        if (uri == null) throw new IllegalStateException("kalender hat den termin nicht angenommen");
+        return ContentUris.parseId(uri);
     }
 
     private static long insertAllDay(ContentResolver cr, long cal, String title, LocalDate date) {

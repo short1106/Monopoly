@@ -1,5 +1,6 @@
 package de.aprillerngruppe.kalender;
 
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -12,27 +13,26 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Aprils Rückwärtsplanung, gleiche Regeln wie in der Web-App (app/planner.py).
- * Von jeder Klausur aus rückwärts: Wiederholungen, Schreibtag, Lernblöcke.
- * Höchstens zwei Termine pro Tag, an Klausurtagen keine.
+ * Aprils Rückwärtsplanung, nur an den festen Treffen (Montag und Dienstag).
+ *
+ * Jedes Treffen hat zwei Hälften. Von jeder Klausur aus wird rückwärts über die Treffen verteilt:
+ *   letztes Treffen vor der Klausur: Fehler vom Schreibtag aufarbeiten, letzter Check
+ *   Treffen davor: Schreibtag (Probeklausur unter Echtbedingungen, ganzes Treffen)
+ *   davor: große Wiederholung und Lernblöcke, die frühesten Lernblöcke bekommen die Schwächen.
+ * Andere Wochentage bekommen nie Planeinträge.
  */
 public final class Planner {
 
-    public static final int MAX_PER_DAY = 2;
-    private static final int[] LERNBLOCK_OFFSETS = {4, 6, 9, 11, 13, 16, 18, 20};
+    /** Hälften pro Treffen. */
+    public static final int UNITS_PER_MEETING = 2;
     private static final int MIN_BLOCKS = 3;
-
-    // {Tage vorher, Priorität} + Art + Text
-    private static final int[][] FIXED = {{1, 0}, {3, 1}, {2, 2}, {7, 4}};
-    private static final String[] FIXED_KIND = {"wiederholung", "schreibtag", "wiederholung", "wiederholung"};
-    private static final String[] FIXED_TEXT = {
-            "letzter check, nur noch wiederholen, nix neues",
-            "probeklausur unter echtbedingungen schreiben",
-            "fehler vom schreibtag aufarbeiten",
-            "große wiederholung, alles einmal durch",
-    };
+    private static final int MAX_BLOCKS = 8;
 
     private Planner() {
+    }
+
+    public static boolean isMeetingDay(LocalDate d) {
+        return d.getDayOfWeek() == DayOfWeek.MONDAY || d.getDayOfWeek() == DayOfWeek.TUESDAY;
     }
 
     public static final class Exam {
@@ -56,17 +56,23 @@ public final class Planner {
         public final String kind;
         public final String title;
         public final long examId;
+        /** Erste belegte Hälfte im Treffen (0 oder 1). */
+        public final int slot;
+        /** Belegte Hälften (1, Schreibtag 2). */
+        public final int units;
 
-        Item(LocalDate date, String kind, String title, long examId) {
+        Item(LocalDate date, String kind, String title, long examId, int slot, int units) {
             this.date = date;
             this.kind = kind;
             this.title = title;
             this.examId = examId;
+            this.slot = slot;
+            this.units = units;
         }
 
         /** Eindeutiger Schlüssel, um Termine beim Neuplanen wiederzuerkennen. */
         public String key() {
-            return kind + "|" + examId + "|" + date + "|" + title;
+            return kind + "|" + examId + "|" + date + "|" + slot + "|" + title;
         }
     }
 
@@ -77,15 +83,17 @@ public final class Planner {
 
     private static final class Wanted {
         final int prio;
-        final int offset;
+        final int index; // gewünschtes Treffen, 0 = letztes vor der Klausur
         final String kind;
         final String title;
+        final int units;
 
-        Wanted(int prio, int offset, String kind, String title) {
+        Wanted(int prio, int index, String kind, String title, int units) {
             this.prio = prio;
-            this.offset = offset;
+            this.index = index;
             this.kind = kind;
             this.title = title;
+            this.units = units;
         }
     }
 
@@ -104,78 +112,68 @@ public final class Planner {
         DateTimeFormatter dm = DateTimeFormatter.ofPattern("dd.MM.");
 
         for (Exam exam : upcoming) {
-            LocalDate latest = exam.date.minusDays(1);
+            // Treffen zwischen heute und dem Tag vor der Klausur, nächstes zuerst.
+            List<LocalDate> meetings = new ArrayList<>();
+            for (LocalDate d = exam.date.minusDays(1); !d.isBefore(today); d = d.minusDays(1)) {
+                if (isMeetingDay(d) && !examDays.contains(d)) meetings.add(d);
+            }
             List<String> topics = topicsBySubject.getOrDefault(exam.subjectId, Collections.emptyList());
-            int nBlocks = Math.max(MIN_BLOCKS, Math.min(LERNBLOCK_OFFSETS.length, topics.size() + 2));
+            int nBlocks = Math.max(MIN_BLOCKS, Math.min(MAX_BLOCKS, topics.size() + 2));
             String subj = exam.subject.toLowerCase();
 
             List<Wanted> wanted = new ArrayList<>();
-            for (int i = 0; i < FIXED.length; i++) {
-                wanted.add(new Wanted(FIXED[i][1], FIXED[i][0], FIXED_KIND[i],
-                        FIXED_KIND[i] + " " + subj + ": " + FIXED_TEXT[i]));
-            }
-            // Früheste Blöcke bekommen die ersten Themen (Schwächen), damit Zeit zum Wiederholen bleibt.
+            wanted.add(new Wanted(0, 0, "wiederholung",
+                    "wiederholung " + subj + ": fehler vom schreibtag aufarbeiten, letzter check", 1));
+            wanted.add(new Wanted(1, 1, "schreibtag",
+                    "schreibtag " + subj + ": probeklausur unter echtbedingungen", 2));
+            wanted.add(new Wanted(4, 2, "wiederholung",
+                    "wiederholung " + subj + ": große wiederholung, alles einmal durch", 1));
+            // Block i = 0 liegt am nächsten zur Klausur. Die frühesten Blöcke bekommen die ersten Themen.
             for (int i = 0; i < nBlocks; i++) {
-                int offset = LERNBLOCK_OFFSETS[nBlocks - 1 - i];
+                int fromEarliest = nBlocks - 1 - i;
                 String topic = topics.isEmpty()
                         ? (exam.title.isEmpty() ? "stoff durcharbeiten" : exam.title)
-                        : topics.get(i % topics.size());
-                int prio = offset <= 6 ? 3 : 5;
-                wanted.add(new Wanted(prio, offset, "lernblock", "lernblock " + subj + ": " + topic));
+                        : topics.get(fromEarliest % topics.size());
+                int index = 2 + (i + 1) / 2; // zwei Blöcke pro Treffen, das erste teilt sich mit der Wiederholung
+                int prio = i < 2 ? 3 : 5;
+                wanted.add(new Wanted(prio, index, "lernblock", "lernblock " + subj + ": " + topic, 1));
             }
-            wanted.sort(Comparator.<Wanted>comparingInt(w -> w.prio).thenComparingInt(w -> w.offset));
+            wanted.sort(Comparator.<Wanted>comparingInt(w -> w.prio).thenComparingInt(w -> w.index));
 
             int dropped = 0;
             boolean compressed = false;
             for (Wanted w : wanted) {
-                LocalDate desired = exam.date.minusDays(w.offset);
-                if (desired.isBefore(today)) {
-                    compressed = true;
-                }
-                LocalDate slot = findSlot(desired, today, latest, load, examDays);
-                if (slot == null) {
+                if (w.index >= meetings.size()) compressed = true;
+                LocalDate slotDay = findMeeting(meetings, w.index, w.units, load);
+                if (slotDay == null) {
                     dropped++;
                     continue;
                 }
-                load.merge(slot, 1, Integer::sum);
-                result.items.add(new Item(slot, w.kind, w.title, exam.id));
+                int used = load.getOrDefault(slotDay, 0);
+                load.put(slotDay, used + w.units);
+                result.items.add(new Item(slotDay, w.kind, w.title, exam.id, used, w.units));
             }
             if (compressed || dropped > 0) {
-                String msg = exam.subject + " am " + exam.date.format(dm) + " ist knapp, plan wurde zusammengeschoben";
-                if (dropped > 0) {
-                    msg += ", " + dropped + " termine passen nicht mehr rein";
-                }
+                String msg = exam.subject + " am " + exam.date.format(dm) + " ist knapp, bis dahin gibt es nur "
+                        + meetings.size() + " treffen";
+                if (dropped > 0) msg += ", " + dropped + " termine passen nicht mehr rein";
                 result.warnings.add(msg);
             }
         }
-        result.items.sort(Comparator.<Item, LocalDate>comparing(i -> i.date).thenComparing(i -> i.kind).thenComparing(i -> i.title));
+        result.items.sort(Comparator.<Item, LocalDate>comparing(i -> i.date).thenComparingInt(i -> i.slot));
         return result;
     }
 
-    static LocalDate findSlot(LocalDate desired, LocalDate today, LocalDate latest,
-                              Map<LocalDate, Integer> load, Set<LocalDate> blocked) {
-        if (latest.isBefore(today)) {
-            return null;
-        }
-        LocalDate start = desired.isBefore(today) ? today : desired;
-        if (start.isAfter(latest)) {
-            start = latest;
-        }
-        List<LocalDate> candidates = new ArrayList<>();
-        // zuerst rückwärts, damit nichts auf den letzten Drücker kommt
-        for (LocalDate d = start; !d.isBefore(today); d = d.minusDays(1)) {
-            candidates.add(d);
-        }
-        for (LocalDate d = start.plusDays(1); !d.isAfter(latest); d = d.plusDays(1)) {
-            candidates.add(d);
-        }
-        for (LocalDate c : candidates) {
-            if (blocked.contains(c)) {
-                continue;
-            }
-            if (load.getOrDefault(c, 0) < MAX_PER_DAY) {
-                return c;
-            }
+    /** Sucht ab dem gewünschten Treffen erst weiter zurück (früher), dann näher zur Klausur. */
+    static LocalDate findMeeting(List<LocalDate> meetings, int index, int units, Map<LocalDate, Integer> load) {
+        if (meetings.isEmpty()) return null;
+        int start = Math.min(index, meetings.size() - 1);
+        List<Integer> order = new ArrayList<>();
+        for (int i = start; i < meetings.size(); i++) order.add(i);
+        for (int i = start - 1; i >= 0; i--) order.add(i);
+        for (int i : order) {
+            LocalDate d = meetings.get(i);
+            if (load.getOrDefault(d, 0) + units <= UNITS_PER_MEETING) return d;
         }
         return null;
     }

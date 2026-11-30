@@ -21,20 +21,29 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /** Startseite: Spruch des Tages, die nächsten 14 Tage, Klausuren. */
 public class MainActivity extends Activity {
 
-    private static final int DAYS = 14;
+    private static final int CHECKIN_EARLY_MIN = 15;
+    private static final int CHECKIN_GRACE_MIN = 5;
+    private static final int COLOR_MEETING = Color.parseColor("#5B3DF5");
+    private static final int COLOR_EXAM = Color.parseColor("#D64545");
+    private YearMonth month = YearMonth.now();
+    private LocalDate selected = LocalDate.now();
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout root;
@@ -92,88 +101,240 @@ public class MainActivity extends Activity {
         LocalDate today = LocalDate.now();
         setTitle("april kalender · " + prefs.displayName().toLowerCase(Locale.GERMAN));
 
-        TextView spruch = Ui.text(this, Persona.spruch(today), 18);
-        spruch.setTypeface(Typeface.DEFAULT_BOLD);
-        TextView fact = Ui.muted(this, Persona.fact(today));
-        fact.setPadding(0, Ui.dp(this, 8), 0, 0);
-        root.addView(Ui.card(this, Ui.muted(this, "aprils spruch des tages"), spruch, fact));
+        renderNextMeeting(today);
 
-        status = Ui.muted(this, prefs.lastSyncMessage().isEmpty() ? "noch nicht abgeglichen" : prefs.lastSyncMessage());
-        root.addView(status);
-        List<Planner.Exam> exams = CalendarSync.toPlannerExams(db);
-        for (String w : Planner.build(exams, db.openTopicsBySubject(), today).warnings) {
+        // Monatskopf mit Navigation
+        LinearLayout head = Ui.row(this);
+        Button prev = Ui.button(this, "‹", v -> { month = month.minusMonths(1); render(); });
+        Button next = Ui.button(this, "›", v -> { month = month.plusMonths(1); render(); });
+        String mName = month.getMonth().getDisplayName(TextStyle.FULL, Locale.GERMAN).toLowerCase(Locale.GERMAN);
+        TextView title = Ui.text(this, mName + " " + month.getYear(), 20);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setGravity(android.view.Gravity.CENTER);
+        title.setOnClickListener(v -> { month = YearMonth.now(); selected = today; render(); });
+        head.addView(prev);
+        head.addView(title, Ui.weight1());
+        head.addView(next);
+        head.setPadding(0, Ui.dp(this, 10), 0, 0);
+        root.addView(head);
+
+        MonthView mv = new MonthView(this);
+        LocalDate gridFrom = month.atDay(1).minusDays(7), gridTo = month.atEndOfMonth().plusDays(7);
+        mv.setData(month, selected, dotsBetween(gridFrom, gridTo), attendanceMarks(gridFrom, gridTo, today));
+        mv.setOnDaySelected(d -> {
+            selected = d;
+            if (!YearMonth.from(d).equals(month)) month = YearMonth.from(d);
+            render();
+        });
+        root.addView(mv);
+        root.addView(legend());
+
+        renderDay(selected, today);
+
+        for (String w : Planner.build(CalendarSync.toPlannerExams(db), db.openTopicsBySubject(), today).warnings) {
             TextView t = Ui.text(this, w, 14);
             t.setTextColor(Ui.WARN);
             root.addView(t);
         }
 
         LinearLayout actions = Ui.row(this);
-        Button add = Ui.button(this, "+ klausur", v -> showExamDialog(null));
-        Button subjects = Ui.button(this, "fächer & themen", v -> startActivity(new Intent(this, SubjectsActivity.class)));
-        actions.addView(add, Ui.weight1());
-        actions.addView(subjects, Ui.weight1());
+        actions.addView(Ui.button(this, "+ klausur", v -> showExamDialog(null)), Ui.weight1());
+        actions.addView(Ui.button(this, "fächer & themen", v -> startActivity(new Intent(this, SubjectsActivity.class))), Ui.weight1());
         root.addView(actions);
         LinearLayout actions2 = Ui.row(this);
-        actions2.addView(Ui.button(this, "jetzt abgleichen", v -> runSync(true)), Ui.weight1());
+        actions2.addView(Ui.button(this, "abgleichen", v -> runSync(true)), Ui.weight1());
         actions2.addView(Ui.button(this, "einstellungen", v -> startActivity(new Intent(this, SettingsActivity.class))), Ui.weight1());
         root.addView(actions2);
 
-        renderDays(today);
         renderExams(today);
 
+        TextView spruch = Ui.text(this, Persona.spruch(today), 16);
+        spruch.setTypeface(Typeface.DEFAULT_BOLD);
+        View card = Ui.card(this, Ui.muted(this, "aprils spruch des tages"), spruch, Ui.muted(this, Persona.fact(today)));
+        ((LinearLayout.LayoutParams) card.getLayoutParams()).topMargin = Ui.dp(this, 16);
+        root.addView(card);
+
+        status = Ui.muted(this, prefs.lastSyncMessage().isEmpty() ? "noch nicht abgeglichen" : prefs.lastSyncMessage());
+        root.addView(status);
         TextView hint = Ui.muted(this, "alles landet in deinem kalender \"" + prefs.calendarName() + "\". claude sieht es über den "
-                + "google-kalender-connector. trägt claude dort \"klausur mathe\" ein, plane ich beim nächsten abgleich rückwärts.");
-        hint.setPadding(0, Ui.dp(this, 20), 0, 0);
+                + "google-kalender-connector. trägt claude dort \"klausur mathe\" ein, plane ich beim nächsten abgleich "
+                + "rückwärts, aber nur montags und dienstags.");
+        hint.setPadding(0, Ui.dp(this, 8), 0, 0);
         root.addView(hint);
     }
 
-    private void renderDays(LocalDate today) {
-        root.addView(Ui.heading(this, "die nächsten " + DAYS + " tage"));
-        LocalDate end = today.plusDays(DAYS - 1);
-        List<Data.PlanRow> items = db.planBetween(today, end);
-        List<Data.ExamRow> exams = db.exams();
-        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("d.M.");
-        String meetingTime = String.format(Locale.GERMAN, "%02d:%02d", prefs.meetingHour(), prefs.meetingMinute());
+    // ------------------------------------------------------------ Treffen
 
-        for (LocalDate d = today; !d.isAfter(end); d = d.plusDays(1)) {
-            List<View> lines = new ArrayList<>();
-            boolean meeting = d.getDayOfWeek() == DayOfWeek.MONDAY || d.getDayOfWeek() == DayOfWeek.TUESDAY;
-            if (meeting) lines.add(kindLine(meetingTime + " festes treffen", "#5B3DF5"));
-            for (Data.ExamRow e : exams) {
-                if (e.date.equals(d)) {
-                    lines.add(kindLine("klausur " + e.subject + (e.title.isEmpty() ? "" : ": " + e.title), "#D64545"));
-                }
+    private LocalDateTime meetingStart(LocalDate d) {
+        return LocalDateTime.of(d, LocalTime.of(prefs.meetingHour(), prefs.meetingMinute()));
+    }
+
+    private LocalDateTime meetingEnd(LocalDate d) {
+        return meetingStart(d).plusMinutes(prefs.meetingDurationMin());
+    }
+
+    private LocalDate nextMeetingDay(LocalDateTime now) {
+        LocalDate d = now.toLocalDate();
+        while (!(Planner.isMeetingDay(d) && meetingEnd(d).isAfter(now))) d = d.plusDays(1);
+        return d;
+    }
+
+    private void renderNextMeeting(LocalDate today) {
+        LocalDateTime now = LocalDateTime.now();
+        LocalDate d = nextMeetingDay(now);
+        LocalDateTime start = meetingStart(d);
+        String day = d.equals(today) ? "heute" : d.equals(today.plusDays(1)) ? "morgen"
+                : d.getDayOfWeek().getDisplayName(TextStyle.FULL, Locale.GERMAN).toLowerCase(Locale.GERMAN)
+                + " " + d.format(DateTimeFormatter.ofPattern("d.M."));
+        TextView big = Ui.text(this, day + ", " + fmtTime(start.toLocalTime()) + " bis " + fmtTime(meetingEnd(d).toLocalTime()), 20);
+        big.setTypeface(Typeface.DEFAULT_BOLD);
+        List<View> parts = new ArrayList<>();
+        parts.add(Ui.muted(this, "nächstes treffen"));
+        parts.add(big);
+
+        long mins = java.time.Duration.between(now, start).toMinutes();
+        String att = db.attendance(d);
+        boolean windowOpen = d.equals(today) && !now.isBefore(start.minusMinutes(CHECKIN_EARLY_MIN)) && now.isBefore(meetingEnd(d));
+        if (att != null) {
+            TextView t = Ui.text(this, "on_time".equals(att) ? "du bist eingecheckt, pünktlich. slay." : "eingecheckt, aber zu spät.", 15);
+            t.setTextColor(Color.parseColor("on_time".equals(att) ? "#1F9D55" : "#C27C0E"));
+            parts.add(t);
+        } else if (windowOpen) {
+            parts.add(Ui.button(this, "ich bin da", v -> {
+                LocalDateTime n = LocalDateTime.now();
+                String st = n.isAfter(meetingStart(d).plusMinutes(CHECKIN_GRACE_MIN)) ? "late" : "on_time";
+                db.checkIn(d, st);
+                Toast.makeText(this, "on_time".equals(st) ? "pünktlich, slay." : "da, aber zu spät. nächstes mal früher.",
+                        Toast.LENGTH_SHORT).show();
+                render();
+            }));
+        } else if (mins > 0) {
+            parts.add(Ui.muted(this, "noch " + (mins >= 1440 ? (mins / 1440) + " tage" : (mins / 60) + " h " + (mins % 60) + " min")
+                    + ". einchecken geht ab " + CHECKIN_EARLY_MIN + " minuten vorher."));
+        }
+        int[] stats = attendanceStats(today);
+        if (stats[0] > 0) {
+            parts.add(Ui.muted(this, "bisher: " + stats[1] + " von " + stats[0] + " treffen da, davon " + stats[2] + " pünktlich."));
+        }
+        root.addView(Ui.card(this, parts.toArray(new View[0])));
+    }
+
+    /** {vergangene treffen, da, pünktlich} seit Installation. */
+    private int[] attendanceStats(LocalDate today) {
+        LocalDate from = LocalDate.parse(prefs.startDate());
+        Map<LocalDate, String> att = db.attendanceBetween(from, today);
+        int total = 0, present = 0, onTime = 0;
+        LocalDateTime now = LocalDateTime.now();
+        for (LocalDate d = from; !d.isAfter(today); d = d.plusDays(1)) {
+            if (!Planner.isMeetingDay(d)) continue;
+            String a = att.get(d);
+            if (a == null && meetingEnd(d).isAfter(now)) continue; // läuft noch oder kommt noch
+            total++;
+            if (a != null) present++;
+            if ("on_time".equals(a)) onTime++;
+        }
+        return new int[]{total, present, onTime};
+    }
+
+    private Map<LocalDate, Boolean> attendanceMarks(LocalDate from, LocalDate to, LocalDate today) {
+        Map<LocalDate, Boolean> out = new HashMap<>();
+        LocalDate start = LocalDate.parse(prefs.startDate());
+        Map<LocalDate, String> att = db.attendanceBetween(from, to);
+        LocalDateTime now = LocalDateTime.now();
+        for (LocalDate d = from; !d.isAfter(to) && !d.isAfter(today); d = d.plusDays(1)) {
+            if (!Planner.isMeetingDay(d)) continue;
+            if (att.containsKey(d)) out.put(d, true);
+            else if (!d.isBefore(start) && meetingEnd(d).isBefore(now)) out.put(d, false);
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------ Kalender-Daten
+
+    private Map<LocalDate, List<Integer>> dotsBetween(LocalDate from, LocalDate to) {
+        Map<LocalDate, List<Integer>> out = new HashMap<>();
+        for (LocalDate d = from; !d.isAfter(to); d = d.plusDays(1)) {
+            if (Planner.isMeetingDay(d)) out.computeIfAbsent(d, k -> new ArrayList<>()).add(COLOR_MEETING);
+        }
+        for (Data.ExamRow e : db.exams()) {
+            if (!e.date.isBefore(from) && !e.date.isAfter(to)) {
+                out.computeIfAbsent(e.date, k -> new ArrayList<>()).add(0, COLOR_EXAM);
             }
-            for (Data.PlanRow p : items) {
-                if (!p.date.equals(d)) continue;
+        }
+        for (Data.PlanRow p : db.planBetween(from, to)) {
+            out.computeIfAbsent(p.date, k -> new ArrayList<>()).add(colorFor(p.kind));
+        }
+        return out;
+    }
+
+    private View legend() {
+        LinearLayout l = Ui.row(this);
+        l.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
+        String[] names = {"treffen", "klausur", "lernblock", "schreibtag", "wiederholung"};
+        int[] colors = {COLOR_MEETING, COLOR_EXAM, colorFor("lernblock"), colorFor("schreibtag"), colorFor("wiederholung")};
+        for (int i = 0; i < names.length; i++) {
+            TextView t = Ui.text(this, "● " + names[i] + "  ", 11);
+            t.setTextColor(colors[i]);
+            l.addView(t);
+        }
+        return l;
+    }
+
+    private void renderDay(LocalDate d, LocalDate today) {
+        List<View> parts = new ArrayList<>();
+        String day = d.getDayOfWeek().getDisplayName(TextStyle.FULL, Locale.GERMAN).toLowerCase(Locale.GERMAN)
+                + ", " + d.format(DateTimeFormatter.ofPattern("d. MMMM", Locale.GERMAN)).toLowerCase(Locale.GERMAN);
+        TextView head = Ui.text(this, (d.equals(today) ? "heute, " : "") + day, 17);
+        head.setTypeface(Typeface.DEFAULT_BOLD);
+        parts.add(head);
+
+        boolean any = false;
+        for (Data.ExamRow e : db.exams()) {
+            if (!e.date.equals(d)) continue;
+            parts.add(line("klausur " + e.subject + (e.title.isEmpty() ? "" : ": " + e.title), COLOR_EXAM, true));
+            any = true;
+        }
+        if (Planner.isMeetingDay(d)) {
+            any = true;
+            String a = db.attendance(d);
+            String suffix = a == null ? "" : "on_time".equals(a) ? "  ✓ pünktlich" : "  ✓ zu spät";
+            Boolean missed = attendanceMarks(d, d, today).get(d);
+            if (a == null && Boolean.FALSE.equals(missed)) suffix = "  ✕ verpasst";
+            parts.add(line(fmtTime(meetingStart(d).toLocalTime()) + " bis " + fmtTime(meetingEnd(d).toLocalTime())
+                    + "  festes treffen" + suffix, COLOR_MEETING, true));
+            int half = prefs.meetingDurationMin() / Planner.UNITS_PER_MEETING;
+            for (Data.PlanRow p : db.planBetween(d, d)) {
+                LocalTime s = meetingStart(d).toLocalTime().plusMinutes((long) half * p.slot);
+                LocalTime e = s.plusMinutes((long) half * p.units);
                 CheckBox cb = new CheckBox(this);
-                cb.setText(p.title);
+                cb.setText(fmtTime(s) + " bis " + fmtTime(e) + "  " + p.title);
                 cb.setChecked(p.done);
                 cb.setTextColor(colorFor(p.kind));
                 cb.setOnCheckedChangeListener((btn, checked) -> bg.execute(() -> CalendarSync.setDone(getApplicationContext(), p, checked)));
-                lines.add(cb);
+                parts.add(cb);
             }
-            if (lines.isEmpty()) continue;
-            String day = d.getDayOfWeek().getDisplayName(TextStyle.FULL, Locale.GERMAN).toLowerCase(Locale.GERMAN);
-            TextView head = Ui.text(this, (d.equals(today) ? "heute, " : "") + day + " " + d.format(fmt), 15);
-            head.setTypeface(Typeface.DEFAULT_BOLD);
-            List<View> all = new ArrayList<>();
-            all.add(head);
-            all.addAll(lines);
-            root.addView(Ui.card(this, all.toArray(new View[0])));
         }
+        if (!any) parts.add(Ui.muted(this, "kein treffen, kein plan. trotzdem nicht chillen."));
+        View card = Ui.card(this, parts.toArray(new View[0]));
+        ((LinearLayout.LayoutParams) card.getLayoutParams()).topMargin = Ui.dp(this, 4);
+        root.addView(card);
     }
 
-    private TextView kindLine(String s, String color) {
+    private TextView line(String s, int color, boolean bold) {
         TextView t = Ui.text(this, s, 15);
-        t.setTextColor(Color.parseColor(color));
-        t.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
         return t;
+    }
+
+    private static String fmtTime(LocalTime t) {
+        return String.format(Locale.GERMAN, "%02d:%02d", t.getHour(), t.getMinute());
     }
 
     private static int colorFor(String kind) {
         switch (kind) {
-            case "schreibtag": return Color.parseColor("#C27C0E");
+            case "schreibtag": return Color.parseColor("#E08A00");
             case "wiederholung": return Color.parseColor("#1F9D55");
             default: return Color.parseColor("#2A7BD6");
         }

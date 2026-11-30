@@ -49,6 +49,20 @@ public final class Prefs {
     public String lastSyncMessage() { return sp.getString("last_sync_msg", ""); }
     public void setLastSyncMessage(String m) { sp.edit().putString("last_sync_msg", m).apply(); }
 
+    /** Nach Änderung von Uhrzeit oder Dauer: alle zukünftigen Planblöcke mit neuer Zeit neu schreiben. */
+    public boolean forceRebuild() { return sp.getBoolean("force_rebuild", false); }
+    public void setForceRebuild(boolean b) { sp.edit().putBoolean("force_rebuild", b).apply(); }
+
+    /** Ab wann verpasste Treffen zählen (Installationsdatum). */
+    public String startDate() {
+        String d = sp.getString("start_date", "");
+        if (d.isEmpty()) {
+            d = java.time.LocalDate.now().toString();
+            sp.edit().putString("start_date", d).apply();
+        }
+        return d;
+    }
+
     public boolean isSetUp() { return !user().isEmpty() && calendarId() >= 0; }
 
     /** Präfix für Kalendertitel, damit man in einem geteilten Kalender sieht, wem was gehört. */

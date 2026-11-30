@@ -131,6 +131,10 @@ public class SettingsActivity extends Activity {
             CalendarSync.CalendarInfo cal = (CalendarSync.CalendarInfo) calSpinner.getSelectedItem();
             if (cal.id != prefs.calendarId()) prefs.setCalendar(cal.id, cal.name);
             prefs.setMeetingsEnabled(meetings.isChecked());
+            if (time[0] != prefs.meetingHour() || time[1] != prefs.meetingMinute()
+                    || minutes != prefs.meetingDurationMin()) {
+                prefs.setForceRebuild(true);
+            }
             prefs.setMeetingTime(time[0], time[1]);
             prefs.setMeetingDurationMin(minutes);
             Toast.makeText(this, "gespeichert. jetzt wird geplant.", Toast.LENGTH_SHORT).show();
