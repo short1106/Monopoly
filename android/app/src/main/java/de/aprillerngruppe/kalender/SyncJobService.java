@@ -27,6 +27,7 @@ public class SyncJobService extends JobService {
     public boolean onStartJob(JobParameters params) {
         new Thread(() -> {
             CalendarSync.sync(getApplicationContext());
+            Updater.backgroundCheck(getApplicationContext());
             jobFinished(params, false);
         }, "april-sync").start();
         return true;

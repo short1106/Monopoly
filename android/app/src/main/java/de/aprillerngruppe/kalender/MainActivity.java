@@ -73,12 +73,41 @@ public class MainActivity extends Activity {
         SyncJobService.schedule(this);
         render();
         runSync(false);
+        runUpdateCheck(false);
     }
 
     @Override
     protected void onDestroy() {
         bg.shutdown();
         super.onDestroy();
+    }
+
+    private boolean askedForInstallPermission;
+
+    /** Auto-Update: beim Öffnen höchstens einmal pro Stunde prüfen, laden und installieren. */
+    void runUpdateCheck(boolean force) {
+        bg.execute(() -> {
+            String result = Updater.checkAndInstall(getApplicationContext(), force);
+            ui.post(() -> {
+                if (isFinishing()) return;
+                if ("installing".equals(result)) {
+                    Toast.makeText(this, Updater.lastMessage(this), Toast.LENGTH_LONG).show();
+                } else if ("permission".equals(result) && !askedForInstallPermission) {
+                    askedForInstallPermission = true;
+                    new AlertDialog.Builder(this)
+                            .setTitle("update da")
+                            .setMessage("es gibt eine neue version. erlaub mir einmal, updates zu installieren, "
+                                    + "dann aktualisiere ich mich ab jetzt selbst.")
+                            .setNegativeButton("später", null)
+                            .setPositiveButton("erlauben", (d, w) -> startActivity(new Intent(
+                                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    android.net.Uri.parse("package:" + getPackageName()))))
+                            .show();
+                } else if (force) {
+                    Toast.makeText(this, Updater.lastMessage(this), Toast.LENGTH_LONG).show();
+                }
+            });
+        });
     }
 
     private void runSync(boolean toast) {

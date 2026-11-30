@@ -141,5 +141,25 @@ public class SettingsActivity extends Activity {
             finish();
         });
         root.addView(save);
+
+        root.addView(Ui.heading(this, "app-updates"));
+        root.addView(Ui.muted(this, "version " + Updater.currentVersionName(this) + ". ich prüfe automatisch auf github, ob es "
+                + "eine neue version gibt, und installiere sie selbst."
+                + (Updater.lastMessage(this).isEmpty() ? "" : "\n" + Updater.lastMessage(this))));
+        if (!Updater.canInstall(this)) {
+            root.addView(Ui.button(this, "updates erlauben", v -> startActivity(new android.content.Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:" + getPackageName())))));
+        }
+        root.addView(Ui.button(this, "jetzt nach updates suchen", v -> {
+            Toast.makeText(this, "suche …", Toast.LENGTH_SHORT).show();
+            new Thread(() -> {
+                Updater.checkAndInstall(getApplicationContext(), true);
+                runOnUiThread(() -> {
+                    Toast.makeText(this, Updater.lastMessage(this), Toast.LENGTH_LONG).show();
+                    render();
+                });
+            }).start();
+        }));
     }
 }
