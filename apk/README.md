@@ -1,6 +1,6 @@
 # April Kalender (Android)
 
-Aktuelle Version: **0.3.0**
+Aktuelle Version: **0.3.1**
 
 Download: [april-kalender.apk](https://github.com/short1106/Monopoly/raw/ccr-e0bbfa69-tefjd9/apk/april-kalender.apk)
 

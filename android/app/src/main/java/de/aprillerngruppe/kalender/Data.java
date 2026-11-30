@@ -27,6 +27,8 @@ public final class Data extends SQLiteOpenHelper {
 
     private Data(Context ctx) {
         super(ctx, "april.db", null, VERSION);
+        // Lesen auf dem UI-Thread wartet so nie auf Schreibvorgänge des Abgleichs im Hintergrund.
+        setWriteAheadLoggingEnabled(true);
     }
 
     @Override

@@ -1,7 +1,7 @@
 {
-  "versionCode": 3,
-  "versionName": "0.3.0",
-  "apkUrl": "https://raw.githubusercontent.com/short1106/Monopoly/ccr-e0bbfa69-tefjd9/apk/april-kalender-0.3.0.apk",
-  "sha256": "16281692838e95a022ffef98f7c0278f22e5764ed60afb3d0e0809d44c7ed1d6",
-  "notes": "auto-updates, kalender nur mo/di, check-in"
+  "versionCode": 4,
+  "versionName": "0.3.1",
+  "apkUrl": "https://raw.githubusercontent.com/short1106/Monopoly/ccr-e0bbfa69-tefjd9/apk/april-kalender-0.3.1.apk",
+  "sha256": "460e1f0e812529c98c688c57ed2bc96e823962815e8f645daf8055f46d809a67",
+  "notes": "flüssiger: datenbank im wal-modus"
 }
